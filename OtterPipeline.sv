@@ -15,8 +15,8 @@ module OTTER_PIPELINE(
         logic [31:0] PC;
         logic [31:0] PC_PLUS4;
         // added in Decode
-        logic [31:0] rs1;// BCG, BAG (jalr)
-        logic [31:0] rs2;// BCG, store data
+        logic [31:0] rs1; //reg file output data
+        logic [31:0] rs2; //reg file output data
         logic [31:0] I_type;//addi, andi, jalr, ...
         logic [31:0] B_type;// branch instructions
         logic [31:0] J_type;// jal
@@ -53,21 +53,22 @@ module OTTER_PIPELINE(
     logic [31:0] branch;
     logic [31:0] jal;
 
-
+    //lw dependency
     logic stallClear; //for stall, wired to stallClear
-
-    assign PCWrite  = ~(stallClear); //PCWrite enable: 1 if no stall, 0 if stall  
-    assign pcSource = 2'd0; //set PCSource to PC+4 (not dealing with jalr, branch, jal yet) - update in branch predicition
-
     
+    //control hazards - branch prediction
+    logic branchFlush; //1 when either branch is taken or jal/jalr instruction
+    assign branchFlush = (pcSource == 0 ? 0 : 1); //if pcSource is 0 (PC+4), then don't flush. If not, then flush.
+
+    assign PCWrite  = ~(stallClear); //PCWrite enable: 1 if no stall, 0 if stall      
     
     // PC_MUX
     always_comb begin
         case(pcSource)
-            2'd0: pc_din = pc_plus4;
-            2'd1: pc_din = jalr;
-            2'd2: pc_din = branch;
-            2'd3: pc_din = jal;
+            2'b00: pc_din = pc_plus4;
+            2'b01: pc_din = jalr;
+            2'b10: pc_din = branch;
+            2'b11: pc_din = jal;
             default: pc_din = 32'hDEADDEAD; // distinct value to stand out if default
         endcase
     end
@@ -89,7 +90,7 @@ module OTTER_PIPELINE(
     always_ff @(posedge CLK or posedge RST) begin
         if (RST) begin
             IF_DEC_reg <= '0; //set all fields to 0
-        end
+        end else if (branchFlush) begin IF_DEC_reg <= '0; end
         else begin
             if (!stallClear) begin
                 IF_DEC_reg.instruction <= ir;
@@ -163,13 +164,13 @@ module OTTER_PIPELINE(
         .opcode(opcodeD),
         .funct3(IF_DEC_reg.instruction[14:12]),
         .ir_30(IF_DEC_reg.instruction[30]),
-        .br_eq(1'b0), //branch decision is made in execute stage, not by the decoder
+        .br_eq(1'b0), //branch decision is made in execute stage, by the branch condition generator, not by the decoder
         .br_lt(1'b0),
         .br_ltu(1'b0),
         .alu_fun(alu_fun),
         .alu_srcA(alu_srcA),
         .alu_srcB(alu_srcB),
-        .pcSource(), //output unassigned for now. will change later when introducing control hazards (jalr, branch, jal). currently pcsource is always 0
+        .pcSource(),
         .rf_wr_sel(rf_wr_sel)
     );
     
@@ -187,17 +188,14 @@ module OTTER_PIPELINE(
     // Reg_File_MUX
     always_comb begin
         case(MEM_WB_reg.rf_wr_sel)          
-            2'd0: wd = MEM_WB_reg.PC_PLUS4;         
-            2'd1: wd = 32'b0; //tied to CSR_reg
-            2'd2: wd = MEM_WB_reg.mem_data;          
-            2'd3: wd = MEM_WB_reg.ALU_result;
+            2'b00: wd = MEM_WB_reg.PC_PLUS4;         
+            2'b01: wd = 32'b0; //tied to CSR_reg
+            2'b10: wd = MEM_WB_reg.mem_data;          
+            2'b11: wd = MEM_WB_reg.ALU_result;
             default: wd = 32'b0;
         endcase
     end
-    
-    
-    //for lw dependency, bubble:
-    
+        
     
     
     //Decode -> Execute PIPELINE REGISTER
@@ -205,7 +203,7 @@ module OTTER_PIPELINE(
         if (RST) begin
             DEC_EXEC_reg <= '0; // reset all signals
         end
-        else if (stallClear) begin
+        else if (stallClear || branchFlush) begin
             DEC_EXEC_reg <= '0;  //flush execute, which propagates down all the stages
         end
         else begin
@@ -227,10 +225,40 @@ module OTTER_PIPELINE(
         end
     end
 
-        
+           
    //Execute stage declarations
+ 
+   
     logic [31:0] result;        // ALU output
     logic br_eq, br_lt, br_ltu; // BCG outputs
+    logic [2:0] func3_EX;
+    assign func3_EX = DEC_EXEC_reg.instruction[14:12];
+    
+    
+   
+    //check opcode of execute stage. Check if branch instruction. if branch instruction then check func3 bits to determine type of branch instruction
+    always_comb begin
+    case (opcodeE)
+    
+        7'b1100011: /*branch instruction*/
+            case (func3_EX)
+                /*BEQ*/ 3'b000: if (br_eq == 1) begin pcSource = 2'b10;  end /*branch taken*/ else begin pcSource = 2'b00; end /*branch not taken*/
+                /*BNE*/ 3'b001: if (br_eq == 0) begin pcSource = 2'b10;  end else begin pcSource = 2'b00; end
+                /*BLT*/ 3'b100: if (br_lt == 1) begin pcSource = 2'b10;  end else begin pcSource = 2'b00; end
+                /*BGE*/ 3'b101: if (br_lt == 0) begin pcSource = 2'b10;  end else begin pcSource = 2'b00; end
+                /*BLTU*/3'b110: if (br_ltu == 1) begin pcSource = 2'b10; end else begin pcSource = 2'b00; end
+                /*BGEU*/3'b111: if (br_ltu == 0) begin pcSource = 2'b10; end else begin pcSource = 2'b00; end
+                default: pcSource = 2'b00; //this will never happen, but needed so doesn't latch
+            endcase
+        
+        7'b1101111: pcSource = 2'b11;/*jal*/
+            
+        7'b1100111: pcSource = 2'b01;/*jalr*/
+        default: pcSource = 2'b00; //default: not branch, jal, or jalr
+               
+        endcase        
+        end
+    
 
  //Execute-->Memory PIPELINE REGISTER
     always_ff @(posedge CLK or posedge RST) begin
@@ -289,7 +317,7 @@ module OTTER_PIPELINE(
         case (ForwardB_EX)
             2'b00: fwd_rs2 = DEC_EXEC_reg.rs2;
             2'b01: fwd_rs2 = wd;
-            2'b10: fwd_rs2 = EXEC_MEM_reg.ALU_result; //may need to fix later for jump instructions
+            2'b10: fwd_rs2 = EXEC_MEM_reg.ALU_result;
             default: fwd_rs2 = DEC_EXEC_reg.rs2;
         endcase
     end
