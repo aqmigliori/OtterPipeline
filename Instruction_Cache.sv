@@ -53,8 +53,7 @@ module Instruction_Cache #(parameter INDEX_WIDTH = 3,
     input cpu_cancel,                   // CPU is redirecting the PC, current request is wrong path
     input [31:0] cpu_addr,
     output logic [31:0] cpu_data_out,
-    output logic ready,
-    output logic [31:0] access_count, miss_count
+    output logic ready
     );
     
     // Internal wires
@@ -107,16 +106,5 @@ module Instruction_Cache #(parameter INDEX_WIDTH = 3,
     // Instruction goes to the CPU from the cache
     assign cpu_data_out = data_from_cache;
     
-    // Performance counters
-    always_ff @ (posedge clk) begin
-        if (reset) begin
-            access_count <= 32'd0;
-            miss_count <= 32'd0;
-        end
-        else begin
-            if (ready) access_count <= access_count + 1;
-            if (cache_we) miss_count <= miss_count + 1;     // a miss is counted when its block is filled
-        end
-    end
     
 endmodule

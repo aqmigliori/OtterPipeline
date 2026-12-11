@@ -87,8 +87,7 @@ module OTTER_PIPELINE(
         .clk(CLK), .reset(RST), .cpu_read(1'b1),
        .cpu_cancel(pcSource != 2'd0),
         .cpu_addr(pc), .cpu_data_out(ir),
-        .ready(icache_ready),
-        .access_count(), .miss_count()
+        .ready(icache_ready)
     );
     // PIPELINE REGISTER: Fetch -> Decode
     always_ff @(posedge CLK or posedge RST) begin
