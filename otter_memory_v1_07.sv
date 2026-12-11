@@ -64,13 +64,15 @@
     logic [13:0] wordAddr2;
     logic [31:0] memReadWord, ioBuffer, memReadSized;
     logic [1:0] byteOffset;
+    logic [1:0] rdSize, rdOffset;
+    logic rdSign, rdIO;
     logic weAddrValid;      // active when saving (WE) to valid memory address
        
     (* rom_style="{distributed | block}" *)
     (* ram_decomp = "power" *) logic [31:0] memory [0:16383];
     
     initial begin
-        $readmemh("lab2_mat_mult.mem", memory, 0, 16383);
+        $readmemh("branch_prediction.mem", memory, 0, 16383);
     end
     
     assign wordAddr2 = MEM_ADDR2[15:2];
@@ -110,13 +112,18 @@
       if (MEM_RDEN1)                       // need EN for extra load cycle to not change instruction
         MEM_DOUT1 <= memory[MEM_ADDR1];
 
-      if (MEM_RDEN2)                       // Read word from memory
+      if (MEM_RDEN2) begin                      // Read word from memory
         memReadWord <= memory[wordAddr2];
+        rdSize <= MEM_SIZE;
+        rdOffset <= byteOffset;
+        rdSign <= MEM_SIGN;
+        rdIO <= MEM_ADDR2 >= 32'h00010000;
+      end
     end
        
     // Change the data word into sized bytes and sign extend
     always_comb begin
-      case({MEM_SIGN,MEM_SIZE,byteOffset})
+      case({rdSign, rdSize, rdOffset})
         5'b00011: memReadSized = {{24{memReadWord[31]}},memReadWord[31:24]};  // signed byte
         5'b00010: memReadSized = {{24{memReadWord[23]}},memReadWord[23:16]};
         5'b00001: memReadSized = {{24{memReadWord[15]}},memReadWord[15:8]};
@@ -144,15 +151,15 @@
     // Memory Mapped IO
     always_comb begin
       if(MEM_ADDR2 >= 32'h00010000) begin  // external address range
-        IO_WR = MEM_WE2;                 // IO Write
-        MEM_DOUT2 = ioBuffer;            // IO read from buffer
+        IO_WR = MEM_WE2;                 // IO Write          // IO read from buffer
         weAddrValid = 0;                 // address beyond memory range
       end
       else begin
         IO_WR = 0;                  // not MMIO
-        MEM_DOUT2 = memReadSized;   // output sized and sign extended data
         weAddrValid = MEM_WE2;      // address in valid memory range
       end
+      // read data belongs to the load now in writeback, so it is selected by the latched address
+  MEM_DOUT2 = rdIO ? ioBuffer : memReadSized;
     end
         
  endmodule

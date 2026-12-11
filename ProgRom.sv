@@ -13,7 +13,7 @@ module ProgRom(
     (* ram_decomp = "power" *) logic [31:0] rom [0:16383];
     
     initial begin
-        $readmemh("branch_prediction", rom, 0, 16383);
+        $readmemh("branch_prediction.mem", rom, 0, 16383);
     end 
     
     always_comb begin

@@ -60,7 +60,9 @@ module OTTER_PIPELINE(
     logic branchFlush; //1 when either branch is taken or jal/jalr instruction
     assign branchFlush = (pcSource == 0 ? 0 : 1); //if pcSource is 0 (PC+4), then don't flush. If not, then flush.
 
-    assign PCWrite  = ~(stallClear); //PCWrite enable: 1 if no stall, 0 if stall      
+    logic icache_miss, icache_ready;
+    assign icache_miss = ~icache_ready; //added for icache miss signal
+    assign PCWrite  = ~stallClear & (~icache_miss | branchFlush);    
     
     // PC_MUX
     always_comb begin
@@ -81,16 +83,22 @@ module OTTER_PIPELINE(
         .pc(pc)
     );
 
-    ProgRom ProgRom (
-        .PROG_ADDR(pc),
-        .INSTRUCT(ir)
+    Instruction_Cache IC (
+        .clk(CLK), .reset(RST), .cpu_read(1'b1),
+       .cpu_cancel(pcSource != 2'd0),
+        .cpu_addr(pc), .cpu_data_out(ir),
+        .ready(icache_ready),
+        .access_count(), .miss_count()
     );
-
     // PIPELINE REGISTER: Fetch -> Decode
     always_ff @(posedge CLK or posedge RST) begin
         if (RST) begin
             IF_DEC_reg <= '0; //set all fields to 0
-        end else if (branchFlush) begin IF_DEC_reg <= '0; end
+        end
+        else if (branchFlush) begin IF_DEC_reg <= '0; end
+        else if (icache_miss && !stallClear) begin
+            IF_DEC_reg <= '0; //cache miss: bubble into decode (do not overwrite a lw stall hold)
+        end
         else begin
             if (!stallClear) begin
                 IF_DEC_reg.instruction <= ir;
@@ -190,7 +198,7 @@ module OTTER_PIPELINE(
         case(MEM_WB_reg.rf_wr_sel)          
             2'b00: wd = MEM_WB_reg.PC_PLUS4;         
             2'b01: wd = 32'b0; //tied to CSR_reg
-            2'b10: wd = MEM_WB_reg.mem_data;          
+            2'b10: wd = mem_data;          
             2'b11: wd = MEM_WB_reg.ALU_result;
             default: wd = 32'b0;
         endcase
@@ -274,8 +282,11 @@ module OTTER_PIPELINE(
 
 
 
-    MEMORY_MOD MEM(
+    Memory MEM(
         .MEM_CLK(CLK),
+        .MEM_RDEN1(1'b0),
+        .MEM_ADDR1(14'b0),
+        .MEM_DOUT1(),
         .MEM_RDEN2(EXEC_MEM_reg.memRDEN2),
         .MEM_WE2(EXEC_MEM_reg.memWE2),
         .MEM_ADDR2(EXEC_MEM_reg.ALU_result),
@@ -294,7 +305,6 @@ module OTTER_PIPELINE(
         end
         else begin
             MEM_WB_reg <= EXEC_MEM_reg; 
-            MEM_WB_reg.mem_data <= mem_data;
         end
     end     
     
@@ -383,7 +393,7 @@ module OTTER_PIPELINE(
 
 
    //Change later
-    assign IOBUS_OUT = 32'b0;  
-    assign IOBUS_ADDR= 32'b0; 
+    assign IOBUS_OUT = EXEC_MEM_reg.rs2;
+    assign IOBUS_ADDR= EXEC_MEM_reg.ALU_result;
 
 endmodule
